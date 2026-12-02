@@ -47,7 +47,8 @@ public class DataRun
         get
         {
             var runLengthSize = VarLongSize(RunLength);
-            var runOffsetSize = VarLongSize(RunOffset);
+            // Sparse runs are written without an offset field
+            var runOffsetSize = IsSparse ? 0 : VarLongSize(RunOffset);
             return 1 + runLengthSize + runOffsetSize;
         }
     }

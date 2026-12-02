@@ -101,11 +101,32 @@ internal class WofStream(long uncompressedSize,
         _ => null,
     };
 
+    /// <summary>
+    /// Decompresses one chunk, which must fill <paramref name="destination"/>. As in Windows, which fails such a chunk with
+    /// STATUS_BAD_COMPRESSION_BUFFER, a chunk that does not decode, or decodes to another size, is an error rather than short data.
+    /// </summary>
+    private int DecompressChunk(ReadOnlySpan<byte> compressed, Span<byte> destination, int chunkIndex)
+    {
+        if (!_blockDecompressor.TryDecompress(compressed, destination, out var decompressedSize) || decompressedSize != destination.Length)
+        {
+            throw new InvalidDataException($"WOF compressed chunk {chunkIndex} is corrupt or does not decompress to {destination.Length} bytes.");
+        }
+
+        return decompressedSize;
+    }
+
     private int ReadChunk(Span<byte> uncompressedData, int chunkIndex)
     {
         var (offset, size, chunkSize) = PrepareReadChunk(chunkIndex);
 
         compressedData.Position = offset;
+
+        if (size == 0)
+        {
+            // As in Windows, a chunk with no stored data reads as zeros.
+            uncompressedData[..chunkSize].Clear();
+            return chunkSize;
+        }
 
         if (size == chunkSize || _blockDecompressor is null)
         {
@@ -118,9 +139,7 @@ internal class WofStream(long uncompressedSize,
         {
             compressedData.ReadExactly(compressed, 0, size);
 
-            _blockDecompressor.TryDecompress(compressed.AsSpan(0, size), uncompressedData[..chunkSize], out var decompressedSize);
-
-            return decompressedSize;
+            return DecompressChunk(compressed.AsSpan(0, size), uncompressedData[..chunkSize], chunkIndex);
         }
         finally
         {
@@ -134,6 +153,12 @@ internal class WofStream(long uncompressedSize,
 
         compressedData.Position = offset;
 
+        if (size == 0)
+        {
+            uncompressedData.Span[..chunkSize].Clear();
+            return chunkSize;
+        }
+
         if (size == chunkSize || _blockDecompressor is null)
         {
             return await compressedData.ReadAsync(uncompressedData[..chunkSize], cancellationToken).ConfigureAwait(false);
@@ -145,9 +170,7 @@ internal class WofStream(long uncompressedSize,
         {
             await compressedData.ReadExactlyAsync(compressed.AsMemory(0, size), cancellationToken).ConfigureAwait(false);
 
-            _blockDecompressor.TryDecompress(compressed.AsSpan(0, size), uncompressedData.Span[..chunkSize], out var decompressedSize);
-
-            return decompressedSize;
+            return DecompressChunk(compressed.AsSpan(0, size), uncompressedData.Span[..chunkSize], chunkIndex);
         }
         finally
         {
@@ -161,6 +184,12 @@ internal class WofStream(long uncompressedSize,
 
         compressedData.Position = offset;
 
+        if (size == 0)
+        {
+            Array.Clear(uncompressedData, byteOffset, chunkSize);
+            return chunkSize;
+        }
+
         if (size == chunkSize || _blockDecompressor is null)
         {
             return compressedData.Read(uncompressedData, byteOffset, chunkSize);
@@ -172,9 +201,7 @@ internal class WofStream(long uncompressedSize,
         {
             compressedData.ReadExactly(compressed, 0, size);
 
-            _blockDecompressor.TryDecompress(compressed.AsSpan(0, size), uncompressedData.AsSpan(byteOffset, chunkSize), out var decompressedSize);
-
-            return decompressedSize;
+            return DecompressChunk(compressed.AsSpan(0, size), uncompressedData.AsSpan(byteOffset, chunkSize), chunkIndex);
         }
         finally
         {

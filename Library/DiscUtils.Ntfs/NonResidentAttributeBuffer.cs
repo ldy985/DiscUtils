@@ -44,6 +44,9 @@ internal class NonResidentAttributeBuffer : NonResidentDataBuffer
         {
             AttributeFlags.Sparse => new SparseClusterStream(_attribute, _rawStream),
             AttributeFlags.Compressed => new CompressedClusterStream(_context, _attribute, _rawStream),
+            // A compressed file made sparse (FSCTL_SET_SPARSE) keeps the compressed layout: its run list already has unallocated runs, and
+            // a compression unit with no stored clusters reads as zeros.
+            AttributeFlags.Compressed | AttributeFlags.Sparse => new CompressedClusterStream(_context, _attribute, _rawStream),
             AttributeFlags.None => _rawStream,
             _ => throw new NotImplementedException($"Unhandled attribute type '{attribute.Flags}'"),
         };

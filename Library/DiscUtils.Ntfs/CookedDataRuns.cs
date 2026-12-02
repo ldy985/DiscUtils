@@ -148,9 +148,15 @@ public class CookedDataRuns
             run.AttributeExtent);
         run.AttributeExtent.ReplaceRun(run.DataRun, _runs[index].DataRun);
 
+        // Sparse runs carry the LCN of the preceding non-sparse run, so any that follow
+        // must now refer to prevLcn, as must the offset of the next non-sparse run.
         for (var i = index + 1; i < _runs.Count; ++i)
         {
-            if (!_runs[i].IsSparse)
+            if (_runs[i].IsSparse)
+            {
+                _runs[i].StartLcn = prevLcn;
+            }
+            else
             {
                 _runs[i].DataRun.RunOffset += run.StartLcn - prevLcn;
                 break;

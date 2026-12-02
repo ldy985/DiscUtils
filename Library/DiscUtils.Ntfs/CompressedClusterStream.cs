@@ -166,7 +166,9 @@ internal sealed class CompressedClusterStream : ClusterStream
 
             if (cuStart == focusVcn && count - totalWritten >= _attr.CompressionUnitSize)
             {
-                // Aligned write...
+                // Aligned write, replacing the whole compression unit, so any cached copy is stale
+                InvalidateCache(focusVcn);
+
                 totalAllocated += CompressAndWriteClusters(focusVcn, _attr.CompressionUnitSize,
                     buffer.AsSpan(offset + totalWritten * _bytesPerCluster));
 
@@ -209,7 +211,9 @@ internal sealed class CompressedClusterStream : ClusterStream
 
             if (cuStart == focusVcn && count - totalWritten >= _attr.CompressionUnitSize)
             {
-                // Aligned write...
+                // Aligned write, replacing the whole compression unit, so any cached copy is stale
+                InvalidateCache(focusVcn);
+
                 var bytes = buffer[(totalWritten * _bytesPerCluster)..];
                 totalAllocated += CompressAndWriteClusters(focusVcn, _attr.CompressionUnitSize, bytes);
 
@@ -251,7 +255,9 @@ internal sealed class CompressedClusterStream : ClusterStream
 
             if (cuStart == focusVcn && count - totalWritten >= _attr.CompressionUnitSize)
             {
-                // Aligned write...
+                // Aligned write, replacing the whole compression unit, so any cached copy is stale
+                InvalidateCache(focusVcn);
+
                 var bytes = buffer[(totalWritten * _bytesPerCluster)..];
                 totalAllocated += await CompressAndWriteClustersAsync(focusVcn, _attr.CompressionUnitSize, bytes, cancellationToken).ConfigureAwait(false);
 
@@ -286,7 +292,8 @@ internal sealed class CompressedClusterStream : ClusterStream
             if (CompressionStart(focusVcn) == focusVcn && count - totalCleared >= _attr.CompressionUnitSize)
             {
                 // Aligned - so it's a sparse compression unit...
-                totalReleased += _rawStream.ReleaseClusters(startVcn, _attr.CompressionUnitSize);
+                InvalidateCache(focusVcn);
+                totalReleased += _rawStream.ReleaseClusters(focusVcn, _attr.CompressionUnitSize);
                 totalCleared += _attr.CompressionUnitSize;
             }
             else
@@ -313,7 +320,8 @@ internal sealed class CompressedClusterStream : ClusterStream
             if (CompressionStart(focusVcn) == focusVcn && count - totalCleared >= _attr.CompressionUnitSize)
             {
                 // Aligned - so it's a sparse compression unit...
-                totalReleased += await _rawStream.ReleaseClustersAsync(startVcn, _attr.CompressionUnitSize, cancellationToken).ConfigureAwait(false);
+                InvalidateCache(focusVcn);
+                totalReleased += await _rawStream.ReleaseClustersAsync(focusVcn, _attr.CompressionUnitSize, cancellationToken).ConfigureAwait(false);
                 totalCleared += _attr.CompressionUnitSize;
             }
             else
@@ -392,7 +400,7 @@ internal sealed class CompressedClusterStream : ClusterStream
 
         var totalAllocated = 0;
 
-        var result = compressor.TryCompress(buffer[(_attr.CompressionUnitSize * _bytesPerCluster)..], _ioBuffer,
+        var result = compressor.TryCompress(buffer[..(count * _bytesPerCluster)], _ioBuffer,
             out var compressedLength);
         if (result == CompressionResult.AllZeros)
         {
@@ -402,6 +410,10 @@ internal sealed class CompressedClusterStream : ClusterStream
                  _attr.CompressionUnitSize * _bytesPerCluster - compressedLength > _bytesPerCluster)
         {
             var compClusters = MathUtilities.Ceil(compressedLength, _bytesPerCluster);
+
+            // Don't leave stale bytes after the compressed data in the last cluster
+            Array.Clear(_ioBuffer, compressedLength, compClusters * _bytesPerCluster - compressedLength);
+
             totalAllocated += _rawStream.AllocateClusters(focusVcn, compClusters);
             totalAllocated += _rawStream.WriteClusters(focusVcn, compClusters, _ioBuffer, 0);
             totalAllocated -= _rawStream.ReleaseClusters(focusVcn + compClusters,
@@ -423,7 +435,7 @@ internal sealed class CompressedClusterStream : ClusterStream
 
         var totalAllocated = 0;
 
-        var result = compressor.TryCompress(buffer.Span[(_attr.CompressionUnitSize * _bytesPerCluster)..], _ioBuffer,
+        var result = compressor.TryCompress(buffer.Span[..(count * _bytesPerCluster)], _ioBuffer,
             out var compressedLength);
         if (result == CompressionResult.AllZeros)
         {
@@ -433,6 +445,10 @@ internal sealed class CompressedClusterStream : ClusterStream
                  _attr.CompressionUnitSize * _bytesPerCluster - compressedLength > _bytesPerCluster)
         {
             var compClusters = MathUtilities.Ceil(compressedLength, _bytesPerCluster);
+
+            // Don't leave stale bytes after the compressed data in the last cluster
+            Array.Clear(_ioBuffer, compressedLength, compClusters * _bytesPerCluster - compressedLength);
+
             totalAllocated += await _rawStream.AllocateClustersAsync(focusVcn, compClusters, cancellationToken).ConfigureAwait(false);
             totalAllocated += await _rawStream.WriteClustersAsync(focusVcn, compClusters, _ioBuffer, cancellationToken).ConfigureAwait(false);
             totalAllocated -= await _rawStream.ReleaseClustersAsync(focusVcn + compClusters,
@@ -450,6 +466,14 @@ internal sealed class CompressedClusterStream : ClusterStream
     private long CompressionStart(long vcn)
     {
         return MathUtilities.RoundDown(vcn, _attr.CompressionUnitSize);
+    }
+
+    private void InvalidateCache(long cuStart)
+    {
+        if (_cacheBufferVcn == cuStart)
+        {
+            _cacheBufferVcn = -1;
+        }
     }
 
     private void LoadCache(long vcn)
@@ -505,7 +529,7 @@ internal sealed class CompressedClusterStream : ClusterStream
                     (int)
                     Math.Min(_attr.Length - vcn * _bytesPerCluster, _attr.CompressionUnitSize * _bytesPerCluster);
 
-                if (_context.Options.Compressor.TryDecompress(_ioBuffer, _cacheBuffer, out var decomp) || decomp < expected)
+                if (!_context.Options.Compressor.TryDecompress(_ioBuffer, _cacheBuffer, out var decomp) || decomp < expected)
                 {
                     throw new IOException("Decompression returned too little data");
                 }

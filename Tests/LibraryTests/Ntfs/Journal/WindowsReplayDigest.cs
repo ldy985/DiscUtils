@@ -94,6 +94,8 @@ public static class WindowsReplayDigest
         var excludedClusters = Numbers(digest.First(l => l.StartsWith("excluded-clusters ", StringComparison.Ordinal)));
         var indx = ours.IndexBuffers(excludedRecords).ToDictionary(b => $"{b.Directory}|{b.Index}", b => b.Hash);
         var listing = new HashSet<string>(ours.Listing().Select(l => "file " + l));
+        // Our file lines by name, length, attributes and times (the fields before the content), for the entries the digest could not read.
+        var listingByFile = listing.GroupBy(l => string.Join("|", l.Split('|').Take(ContentField))).ToDictionary(g => g.Key, g => g.First());
         var expectedFiles = 0;
         var mismatches = new List<string>();
         foreach (var line in digest)
@@ -133,7 +135,7 @@ public static class WindowsReplayDigest
                     break;
                 case "file":
                     expectedFiles++;
-                    if (!listing.Contains(line))
+                    if (!listing.Contains(line) && !MatchesUnreadable(line, listingByFile))
                     {
                         mismatches.Add(line);
                     }
@@ -148,6 +150,30 @@ public static class WindowsReplayDigest
         }
 
         return mismatches;
+    }
+
+    /// <summary>The field of a file line ("file &lt;path&gt;|length|attributes|created|modified|content|:stream=...") with the content.</summary>
+    private const int ContentField = 5;
+
+    /// <summary>
+    /// A digest line whose content is "unreadable" (DiscUtils could not read the file when the digest was made, e.g. compressed and
+    /// sparse at once) matches our line for the same file when every other field (name, length, attributes, times, named streams) is
+    /// equal and our content field is "&lt;length&gt;/&lt;hash&gt;" with the listed length: the file now reads in full. There is no
+    /// Windows hash to compare its data with.
+    /// </summary>
+    private static bool MatchesUnreadable(string line, Dictionary<string, string> listingByFile)
+    {
+        var fields = line.Split('|');
+        if (fields.Length <= ContentField || fields[ContentField] != "unreadable"
+            || !listingByFile.TryGetValue(string.Join("|", fields.Take(ContentField)), out var ourLine))
+        {
+            return false;
+        }
+
+        var ours = ourLine.Split('|');
+        return ours.Length == fields.Length
+            && ours[ContentField].StartsWith(fields[1] + "/", StringComparison.Ordinal)
+            && ours.Skip(ContentField + 1).SequenceEqual(fields.Skip(ContentField + 1));
     }
 
     private static SortedSet<long> Numbers(string line)
